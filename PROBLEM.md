@@ -41,13 +41,14 @@ Characteristics:
 - Includes prescription quantities and costs
 - Contains GP and non-GP organisations
 - South East regional extract
-- Partial extract: 63,839 of 2,537,185 source records
+- Partial extract: 63,839 of the 2,537,185 records reported for the South East filter (about 2.5%), consistent with one part of a 40-part export
 
 Observed quality issues:
 
-- Missing postcode values
-- Missing SNOMED codes
-- Practice codes not found in reference data
+- 78 rows with a missing postcode
+- 38 rows with a missing SNOMED code
+- 5 practice codes (20 rows) not found in reference data
+- 1 row with a zero cost
 
 ---
 
@@ -63,8 +64,9 @@ Characteristics:
 
 Observed quality issues:
 
-- Extremely small patient lists
-- Registrations linked to inactive organisations
+- 16 practices with fewer than 100 registered patients
+- 7 registrations linked to inactive or dormant organisations
+- 1 practice above 100,000 registered patients (flagged as an outlier, not treated as an error)
 
 ---
 
@@ -79,9 +81,15 @@ Characteristics:
 - Contains ACTIVE, INACTIVE and DORMANT organisations
 - Used as the reference source for validation
 
+Observed quality issues:
+
+- 3,096 of 15,717 records are INACTIVE or DORMANT (2,843 INACTIVE, 253 DORMANT)
+
 Design decision:
 
 All records will be loaded. Operational status will be retained and reported rather than filtering inactive organisations during ingestion. This allows inactive practices to be distinguished from genuinely unknown codes.
+
+Rows are rejected only when they fail schema validation (for example a blank practice code, a negative count or an invalid status). Data quality rules then flag rows in the report and never remove them from the output.
 
 ---
 
@@ -120,9 +128,9 @@ The pipeline will be deterministic, repeatable and executable from a single comm
 
 ## Outputs
 
-`data/out/loaded_*.csv`
+`data/out/loaded.csv`
 
-Validated records per source in the common schema.
+Validated records from all three sources in the common schema, with a `source` column identifying each row's origin.
 
 `data/out/rejected.jsonl`
 
@@ -133,9 +141,9 @@ Every rejected record including:
 - raw record
 - rejection reason
 
-`reports/run_<timestamp>.md`
+`reports/run_<timestamp>.md` and `reports/latest.md`
 
-Data quality report containing:
+Data quality and reconciliation report (one timestamped file per run, plus the latest) containing:
 
 - rows read
 - rows loaded
@@ -157,7 +165,7 @@ Data quality report containing:
 - No analysis of prescribing volumes or costs
 - No correction of bad source data
 
-Records failing validation will be rejected and logged rather than modified.
+Records failing schema validation will be rejected and logged rather than modified. Quality rules flag rows without changing or removing them.
 
 ---
 
@@ -168,8 +176,8 @@ The pipeline will assess:
 - Missing mandatory fields
 - Missing postcodes
 - Missing SNOMED codes
-- Duplicate records
-- Invalid practice codes
+- Duplicate practice codes
+- Unknown practice codes (not found in EPRACCUR)
 - Referential integrity failures
 - Inactive organisations
 - Cost anomalies
@@ -179,20 +187,22 @@ The pipeline will assess:
 
 ## Success Metrics
 
-- [ ] At least 50,000 rows read across all sources (currently 85,684).
-- [ ] One command (`make run`) executes the entire pipeline.
-- [ ] Every rejected record is written to `rejected.jsonl` with a reason.
-- [ ] 8–10 quality rules execute and appear in the report.
-- [ ] Referential checks report found-active, found-inactive and not-found counts.
-- [ ] For every source: source rows = loaded rows + rejected rows.
-- [ ] Quality and reconciliation reports are generated successfully.
+- [x] At least 50,000 rows read across all sources (currently 85,684).
+- [x] One command (`python -m src.pipeline`) executes the entire pipeline.
+- [x] Every rejected record is written to `rejected.jsonl` with a reason.
+- [x] 8-10 quality rules execute and appear in the report (10 rules).
+- [x] Referential checks report not-found (QR-08) and found-inactive (QR-09) counts; found-active is the remainder.
+- [x] For every source: source rows = loaded rows + rejected rows.
+- [x] Quality and reconciliation reports are generated successfully.
 - [ ] A second person can run the project from the README alone by Sunday 29 Nov 2026.
 
 ---
 
 ## Known Limitations
 
-Prescribing data represents September 2026, South East only, and is a partial extract (63,839 of 2,537,185 records, approximately 2.5% of the source dataset). Prescribing volumes and costs must not be interpreted as representative of wider activity.
+Prescribing data represents September 2026, South East only. The local file holds 63,839 of the 2,537,185 records reported for the South East filter (approximately 2.5%), consistent with one part of a 40-part export. The pipeline reads one file per source, so combining parts must keep a single header row.
+
+NHSBSA's September 2026 dataset notice flags a higher than expected number of "Nationally Unidentified" records, with a corrected file planned.
 
 Patient registrations are recorded as at 1 September 2026.
 
