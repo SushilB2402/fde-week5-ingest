@@ -5,6 +5,7 @@ Week 5 ingestion pipeline.
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 import pandas as pd
 from pydantic import ValidationError
@@ -18,6 +19,8 @@ from src.normalise import (
     map_source2_row,
     map_source3_row,
 )
+from src.quality import load_dataset, run_quality_checks
+from src.report import write_run_reports
 
 LOADED_CSV_PATH = Path("data/out/loaded.csv")
 LOADED_STAGING_PATH = Path("data/out/.loaded.csv.tmp")
@@ -121,6 +124,7 @@ def run_pipeline(
     loaded_path: Path = LOADED_CSV_PATH,
     rejected_path: Path = REJECTED_JSONL_PATH,
 ) -> int:
+    t0 = time.perf_counter()
     ensure_output_dirs()
     staging_path = loaded_path.parent / f".{loaded_path.name}.tmp"
     cleanup_files(staging_path, rejected_path)
@@ -255,8 +259,25 @@ def run_pipeline(
 
     if staging_path.exists():
         staging_path.replace(loaded_path)
-    return 0
 
+    if loaded_path.exists():
+        loaded_df = load_dataset(loaded_path)
+        overall_status, rule_results = run_quality_checks(loaded_df)
+        elapsed = time.perf_counter() - t0
+        ts_report, latest_report = write_run_reports(
+            source_stats=stats,
+            overall_status=overall_status,
+            rule_results=rule_results,
+            runtime_seconds=elapsed,
+            rejected_path=rejected_path,
+        )
+        logger.info("Wrote quality report to %s and %s", ts_report, latest_report)
+
+        if overall_status == "FAIL":
+            logger.error("Quality gate FAILED — exiting with code 2")
+            return 2
+
+    return 0
 
 def main() -> None:
     setup_logging()
