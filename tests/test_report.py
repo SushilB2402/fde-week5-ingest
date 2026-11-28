@@ -91,3 +91,22 @@ def test_write_run_reports_creates_latest_and_non_overwriting_timestamped(tmp_pa
     assert p1.exists() and p2.exists()
     assert latest1 == latest2 == tmp_path / "latest.md"
     assert "**FAIL**" in latest2.read_text(encoding="utf-8")
+
+def test_render_report_reconciliation_fail_row(tmp_path):
+    report = render_report(
+        source_stats={
+            "epd": {
+                "read": 10,
+                "loaded": 8,
+                "rejected": 2,
+                "source_rows": 11,
+                "failed": True,
+            }
+        },
+        overall_status="FAILED",
+        rule_results=[],
+        runtime_seconds=0.12,
+        rejected_path=tmp_path / "rejected.jsonl",
+    )
+
+    assert "| `epd` | 11 | 8 | 2 | 1 | FAIL |" in report

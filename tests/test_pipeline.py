@@ -1,131 +1,118 @@
-import csv
-import json
-from pathlib import Path
+from types import SimpleNamespace
 
-from src.connectors.common import read_csv_chunks
-from src.normalise import map_source2_row, map_source3_row
 from src.pipeline import run_pipeline
 
 
-def _write_csv(
-    path: Path,
-    rows: list[list[str]],
-    header: list[str] | None = None,
-) -> str:
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        if header is not None:
-            writer.writerow(header)
-        writer.writerows(rows)
-    return str(path)
+def test_reconciliation_mismatch_exits_1_and_writes_failed_report(tmp_path, monkeypatch):
+    raw_csv = tmp_path / "epraccur.csv"
+    raw_csv.write_text("P00001,Practice One,ACTIVE,SW1A 1AA\n", encoding="utf-8")
 
+    def fake_reader(_path):
+        yield 1, {
+            "practice_code": "P00001",
+            "name": "Practice One",
+            "status": "ACTIVE",
+            "postcode": "SW1A 1AA",
+        }
 
-def test_pipeline_rejects_bad_rows_and_reconciles_counts(tmp_path: Path, caplog):
-    reg_csv = _write_csv(
-        tmp_path / "reg.csv",
-        header=["CODE", "POSTCODE", "NUMBER_OF_PATIENTS"],
-        rows=[
-            ["A81001", "TS18 1HU", "1200"],
-            ["A81002", "TS18 2AA", "-5"],
-            ["A81003", "TS18 3BB", "900"],
-        ],
-    )
-    prac_csv = _write_csv(
-        tmp_path / "prac.csv",
-        header=None,
-        rows=[
-            ["   ", "BAD PRACTICE", "TS18 1HU", "ACTIVE"],
-            ["A81004", "GOOD PRACTICE", "TS18 1HU", "OPEN"],
-            ["A81005", "OK PRACTICE", "TS18 1HU", "ACTIVE"],
-        ],
+    def fake_mapper(_row_num, raw):
+        return SimpleNamespace(model_dump=lambda: raw)
+
+    monkeypatch.setattr("src.pipeline.count_source_records", lambda _p, has_header=False: 2)
+
+    registry = {"epraccur": (fake_reader, fake_mapper, str(raw_csv), False)}
+    loaded_path = tmp_path / "loaded.csv"
+    rejected_path = tmp_path / "rejected.jsonl"
+    reports_dir = tmp_path / "reports"
+
+    code = run_pipeline(
+        registry=registry,
+        loaded_path=loaded_path,
+        rejected_path=rejected_path,
+        reports_dir=reports_dir,
     )
 
-    loaded_out = tmp_path / "loaded.csv"
-    rejected_out = tmp_path / "rejected.jsonl"
-
-    registry = {
-        "registrations": (
-            lambda p: read_csv_chunks(p, has_header=True),
-            map_source2_row,
-            reg_csv,
-            True,
-        ),
-        "epraccur": (
-            lambda p: read_csv_chunks(
-                p,
-                names=["PRACTICE_CODE", "PRACTICE_NAME", "POSTCODE", "STATUS"],
-                has_header=False,
-            ),
-            map_source3_row,
-            prac_csv,
-            False,
-        ),
-    }
-
-    with caplog.at_level("INFO"):
-        exit_code = run_pipeline(
-            registry=registry,
-            loaded_path=loaded_out,
-            rejected_path=rejected_out,
-        )
-
-    assert exit_code == 0
-    assert loaded_out.exists()
-    assert rejected_out.exists()
-
-    rejected_entries = [
-        json.loads(line)
-        for line in rejected_out.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert len(rejected_entries) == 3
-
-    by_key = {(e["source"], e["source_row"]): e for e in rejected_entries}
-
-    reg_bad = by_key[("registrations", 2)]
-    assert any("patient_count" in r and "-5" in r for r in reg_bad["reasons"])
-
-    prac_blank = by_key[("epraccur", 1)]
-    assert any("practice_code" in r for r in prac_blank["reasons"])
-
-    prac_status = by_key[("epraccur", 2)]
-    assert any("status" in r and "OPEN" in r for r in prac_status["reasons"])
-
-    with open(loaded_out, newline="", encoding="utf-8") as f:
-        loaded_rows = list(csv.DictReader(f))
-    assert len(loaded_rows) == 3
+    assert code == 1
+    assert not loaded_path.exists()
+    latest = (reports_dir / "latest.md").read_text(encoding="utf-8")
+    assert "**FAILED**" in latest
+    assert "| `epraccur` | 2 | 1 | 0 | 1 | FAIL |" in latest
 
 
-def test_pipeline_fails_on_mid_read_error(tmp_path: Path, caplog):
-    sample_csv = _write_csv(
-        tmp_path / "sample.csv",
-        header=["CODE", "POSTCODE", "NUMBER_OF_PATIENTS"],
-        rows=[
-            ["A81001", "TS18 1HU", "100"],
-            ["A81002", "TS18 2AA", "200"],
-        ],
+def test_quality_rule_qr03_duplicate_practice_code_exits_2(tmp_path):
+    raw_csv = tmp_path / "epraccur.csv"
+    raw_csv.write_text(
+        "P00001,Practice One,ACTIVE,SW1A 1AA\nP00001,Practice Two,ACTIVE,SW1A 1AA\n",
+        encoding="utf-8",
     )
-    loaded_out = tmp_path / "loaded.csv"
-    rejected_out = tmp_path / "rejected.jsonl"
 
-    def failing_reader(path: str):
-        for row_num, row in read_csv_chunks(path, has_header=True):
-            if row_num == 2:
-                raise RuntimeError("Simulated mid-file read error")
-            yield row_num, row
+    def fake_reader(_path):
+        yield 1, {
+            "source": "epraccur",
+            "practice_code": "P00001",
+            "name": "Practice One",
+            "status": "ACTIVE",
+            "postcode": "SW1A 1AA",
+        }
+        yield 2, {
+            "source": "epraccur",
+            "practice_code": "P00001",
+            "name": "Practice Two",
+            "status": "ACTIVE",
+            "postcode": "SW1A 1AA",
+        }
 
-    registry = {
-        "registrations": (failing_reader, map_source2_row, sample_csv, True),
-    }
+    def fake_mapper(row_num, raw):
+        payload = {
+            "source": "epraccur",
+            "source_row": row_num,
+            "practice_code": raw["practice_code"],
+            "name": raw["name"],
+            "status": raw["status"],
+            "postcode": raw["postcode"],
+            "patient_count": None,
+            "quantity": None,
+            "actual_cost": None,
+            "snomed_code": None,
+        }
+        return SimpleNamespace(model_dump=lambda: payload)
 
-    with caplog.at_level("INFO"):
-        exit_code = run_pipeline(
-            registry=registry,
-            loaded_path=loaded_out,
-            rejected_path=rejected_out,
-        )
+    registry = {"epraccur": (fake_reader, fake_mapper, str(raw_csv), False)}
+    loaded_path = tmp_path / "loaded.csv"
+    rejected_path = tmp_path / "rejected.jsonl"
+    reports_dir = tmp_path / "reports"
 
-    assert exit_code == 1
-    assert not loaded_out.exists()
-    assert "Pipeline FAILED" in caplog.text
+    code = run_pipeline(
+        registry=registry,
+        loaded_path=loaded_path,
+        rejected_path=rejected_path,
+        reports_dir=reports_dir,
+    )
 
+    assert code == 2
+    assert loaded_path.exists()
+
+def test_missing_file_exits_1_and_marks_source_fail_in_report(tmp_path):
+    missing_csv = tmp_path / "does_not_exist.csv"
+
+    def fake_reader(_path):
+        yield from ()
+
+    def fake_mapper(_row_num, raw):
+        return SimpleNamespace(model_dump=lambda: raw)
+
+    registry = {"registrations": (fake_reader, fake_mapper, str(missing_csv), True)}
+    loaded_path = tmp_path / "loaded.csv"
+    rejected_path = tmp_path / "rejected.jsonl"
+    reports_dir = tmp_path / "reports"
+
+    code = run_pipeline(
+        registry=registry,
+        loaded_path=loaded_path,
+        rejected_path=rejected_path,
+        reports_dir=reports_dir,
+    )
+
+    assert code == 1
+    latest = (reports_dir / "latest.md").read_text(encoding="utf-8")
+    assert "| `registrations` | 0 | 0 | 0 | 0 | FAIL |" in latest

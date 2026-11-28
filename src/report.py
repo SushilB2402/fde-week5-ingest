@@ -117,10 +117,6 @@ def _infer_reason_suffix(msg: str) -> str:
     parts = [p for p in cleaned.split("_") if p and p not in stop]
     return "_".join(parts[:3]) or "invalid"
 
-    cleaned = re.sub(r"[^a-z0-9]+", "_", m).strip("_")
-    parts = [p for p in cleaned.split("_") if p and p not in {"input", "value", "should", "be", "a", "the", "of"}]
-    return "_".join(parts[:3]) or "invalid"
-
 
 def _extract_reason_code(record: dict[str, Any]) -> str:
     for field_name in ("reason_code", "error_code", "code"):
@@ -151,22 +147,6 @@ def _extract_reason_code(record: dict[str, Any]) -> str:
 
     return _infer_reason_suffix(raw_item)
 
-    # Map common validation/parsing messages to compact reason codes
-    if "date" in msg:
-        return "bad_date"
-    if "missing" in msg or "required" in msg or "null" in msg or "na" in msg:
-        return "missing_field"
-    if "duplicate" in msg or "unique" in msg:
-        return "duplicate_key"
-    if "numeric" in msg or "float" in msg or "int" in msg or "number" in msg:
-        return "bad_number"
-    if "postcode" in msg:
-        return "bad_postcode"
-
-    head = msg.split(":", 1)[0].split("=", 1)[0]
-    code = re.sub(r"[^a-z0-9_]+", "_", head).strip("_")
-    return (code[:32] or "unknown_error")
-
 
 def count_rejection_reasons(rejected_path: Path = DEFAULT_REJECTED_PATH) -> tuple[int, Counter[str]]:
     counts: Counter[str] = Counter()
@@ -195,11 +175,13 @@ def count_rejection_reasons(rejected_path: Path = DEFAULT_REJECTED_PATH) -> tupl
 
 def render_report(
     *,
-    source_stats: dict[str, dict[str, int]],
+    source_stats: dict[str, dict[str, Any]],
     overall_status: str,
     rule_results: list[RuleResult],
     runtime_seconds: float,
     rejected_path: Path = DEFAULT_REJECTED_PATH,
+    rejected_log_lines: int | None = None,
+    rejected_log_matches: bool | None = None,
     run_at: datetime | None = None,
     git_commit: str | None = None,
 ) -> str:
@@ -211,6 +193,14 @@ def render_report(
     total_loaded = sum(int(s.get("loaded", 0)) for s in source_stats.values())
     total_rejected_stats = sum(int(s.get("rejected", 0)) for s in source_stats.values())
     rejected_total = total_rejected_from_log if rejected_path.exists() else total_rejected_stats
+
+    log_lines = total_rejected_from_log if rejected_log_lines is None else int(rejected_log_lines)
+    log_matches = (
+        (log_lines == total_rejected_stats)
+        if rejected_log_matches is None
+        else bool(rejected_log_matches)
+    )
+    log_match_label = "matches" if log_matches else "MISMATCH"
 
     lines: list[str] = [
         "# Pipeline & Data Quality Report",
@@ -234,6 +224,46 @@ def render_report(
 
     lines.append(
         f"| **Total** | **{total_read:,}** | **{total_loaded:,}** | **{total_rejected_stats:,}** |"
+    )
+
+    lines.extend(
+        [
+            "",
+            "## Reconciliation",
+            "",
+            "| Source | Source Rows | Loaded | Rejected | Diff | Status |",
+            "| :--- | ---: | ---: | ---: | ---: | :--- |",
+        ]
+    )
+
+    total_source_rows = 0
+    total_diff = 0
+    any_row_failed = False
+    for src, stats in source_stats.items():
+        src_rows = int(stats.get("source_rows", stats.get("read", 0)))
+        l_cnt = int(stats.get("loaded", 0))
+        rej_cnt = int(stats.get("rejected", 0))
+        src_failed = bool(stats.get("failed", False))
+        diff = src_rows - (l_cnt + rej_cnt)
+        row_ok = (diff == 0) and not src_failed
+        row_status = "OK" if row_ok else "FAIL"
+        if not row_ok:
+            any_row_failed = True
+        total_source_rows += src_rows
+        total_diff += diff
+        lines.append(
+            f"| `{src}` | {src_rows:,} | {l_cnt:,} | {rej_cnt:,} | {diff:,} | {row_status} |"
+        )
+
+    overall_recon_status = "OK" if (total_diff == 0 and not any_row_failed) else "FAIL"
+    lines.append(
+        f"| **Total** | **{total_source_rows:,}** | **{total_loaded:,}** | **{total_rejected_stats:,}** | **{total_diff:,}** | **{overall_recon_status}** |"
+    )
+    lines.extend(
+        [
+            "",
+            f"Rejected log lines: {log_lines} ({log_match_label})",
+        ]
     )
 
     lines.extend(
@@ -277,7 +307,7 @@ def render_report(
         lines.append("No failed rules.")
     else:
         for res in failed_rules:
-            lines.append(f"### {res.id} — {res.name} (`{res.severity.upper()}`)")
+            lines.append(f"### {res.id} - {res.name} (`{res.severity.upper()}`)")
             lines.append(f"- Failed count: `{res.failed_count:,}` / `{res.total:,}`")
             samples = [sanitise_sample(s) for s in res.samples[:5]]
             if not samples:
@@ -293,12 +323,14 @@ def render_report(
 
 def write_run_reports(
     *,
-    source_stats: dict[str, dict[str, int]],
+    source_stats: dict[str, dict[str, Any]],
     overall_status: str,
     rule_results: list[RuleResult],
     runtime_seconds: float,
     reports_dir: Path = REPORTS_DIR,
     rejected_path: Path = DEFAULT_REJECTED_PATH,
+    rejected_log_lines: int | None = None,
+    rejected_log_matches: bool | None = None,
     run_at: datetime | None = None,
     git_commit: str | None = None,
 ) -> tuple[Path, Path]:
@@ -311,6 +343,8 @@ def write_run_reports(
         rule_results=rule_results,
         runtime_seconds=runtime_seconds,
         rejected_path=rejected_path,
+        rejected_log_lines=rejected_log_lines,
+        rejected_log_matches=rejected_log_matches,
         run_at=ts,
         git_commit=git_commit,
     )
