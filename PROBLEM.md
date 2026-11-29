@@ -194,8 +194,8 @@ The pipeline will assess:
 - [x] Referential checks report not-found (QR-08) and found-inactive (QR-09) counts; found-active is the remainder.
 - [x] For every source: source rows = loaded rows + rejected rows.
 - [x] Quality and reconciliation reports are generated successfully.
-- [ ] A second person can run the project from the README alone by Sunday 29 Nov 2026
-  - Status: not yet met. Author self-run on 29 Nov 2026 (15:27 to 15:45) from a fresh clone: first run without data failed cleanly (3 sources named, `FAILED` report written, message points to `docs/Sources.md`); second run with data reconciled with `diff=0` across all sources, quality gate `PASS` in `6.83 s`, and all 34 tests passed; resolved stray root files and an untruncated profiling output across commits `4b92e31`, `1e547a5`, and `aa53d76`.
+- [ ] A second person can run the project from the README alone by Friday 4 Dec 2026.
+  - Status: not yet met. Author self-run on 29 Nov 2026 (15:27 to 15:45) from a fresh clone: first run without data failed cleanly (3 sources named, `FAILED` report written, message points to `docs/Sources.md`); second run with data reconciled with `diff=0` across all sources, quality gate `PASS` in `6.83 s`, and all 34 tests passed; fixed stray root files and truncated profiling tables across commits `4b92e31`, `1e547a5` and `aa53d76`. An independent run is still outstanding.
 
 ---
 
