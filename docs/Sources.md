@@ -43,3 +43,10 @@ This document describes the three public NHS datasets used by the pipeline, wher
    - `data/raw/gp-reg-pat-prac-all.csv`
    - `data/raw/epraccur.csv`
 3. Run `python -m src.pipeline` from the repository root.
+
+## Profiling and Measured Defects
+Row counts, null counts, duplicate checks, key uniqueness and postcode counts below come from `scripts/profile_sources.py`. Run it from the project root:
+
+    python scripts\profile_sources.py | Out-File -Encoding utf8 docs\profiling_output.txt
+
+The saved output is in `docs/profiling_output.txt`. The cross-source figures (practice codes not in EPRACCUR, practices with fewer than 100 patients, inactive or dormant practices) were measured separately.
